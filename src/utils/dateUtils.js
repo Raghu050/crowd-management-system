@@ -79,6 +79,20 @@ export function zonedDateTimeToUtcMs(year, month, day, hour = 0, minute = 0, sec
  * Compute UTC bounds { fromUtc, toUtc, isToday } for a preset ('today' | 'yesterday' | '7d')
  * or custom YYYY-MM-DD string in the site's timezone.
  */
+export function getEffectiveRangeKey(dateRange, timeZone = 'UTC') {
+  const preset = dateRange?.preset || 'today';
+  const todayYmd = formatYmdInTimeZone(Date.now(), timeZone);
+  if (preset === '7d') return `7d:${todayYmd}`;
+  if (preset === 'custom' && dateRange?.customYmd) return `day:${dateRange.customYmd}`;
+  if (preset === 'yesterday') {
+    const [y, m, d] = todayYmd.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d - 1));
+    const yestYmd = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    return `day:${yestYmd}`;
+  }
+  return `day:${todayYmd}`;
+}
+
 export function getRangeBounds(rangeKey, timeZone = 'UTC', customYmd = null) {
   const nowMs = Date.now();
   const todayYmd = formatYmdInTimeZone(nowMs, timeZone);

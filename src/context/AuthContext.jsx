@@ -8,6 +8,8 @@ import {
   registerUnauthorizedHandler,
   setStoredAuth,
 } from '../services/api';
+import { clearPrivateSessionCaches } from '../services/dataCache';
+import { prefetchInitialSession } from '../services/prefetch';
 
 const AuthContext = createContext(null);
 
@@ -41,6 +43,7 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(() => {
     clearStoredAuth();
+    clearPrivateSessionCaches();
     setToken(null);
     setUser(null);
   }, []);
@@ -67,6 +70,8 @@ export function AuthProvider({ children }) {
       setStoredAuth(jwt, userProfile);
       setToken(jwt);
       setUser(userProfile);
+      // Warm sites + default overview + entries immediately while routing
+      prefetchInitialSession();
       return { ok: true };
     } catch (err) {
       return {

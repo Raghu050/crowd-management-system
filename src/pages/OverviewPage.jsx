@@ -1,11 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Col, Row } from 'react-bootstrap';
-import { analyticsApi } from '../services/api';
 import { useSite } from '../context/SiteContext';
 import { useSocket } from '../context/SocketContext';
 import {
+  ANALYTICS_STALE_MS,
+  getCachedEntries,
+  getCachedOverview,
+  isFresh,
+} from '../services/dataCache';
+import {
+  fetchEntryExitCached,
+  fetchOverviewBaselines,
+  fetchOverviewPrimary,
+  warmOtherSitesInBackground,
+} from '../services/prefetch';
+import {
   computeDelta,
   formatBucketLabel,
+  getEffectiveRangeKey,
   getRangeBounds,
 } from '../utils/dateUtils';
 import { DateRangeSelector } from '../components/layout/DateRangeSelector';
@@ -14,158 +26,206 @@ import { OccupancyChart } from '../components/dashboard/OccupancyChart';
 import { DemographicsPieCard } from '../components/dashboard/DemographicsPieCard';
 import { DemographicsTrendCard } from '../components/dashboard/DemographicsTrendCard';
 
+function buildInitialMetrics(siteId, timeZone, dateRange) {
+  const bounds = getRangeBounds(dateRange.preset, timeZone, dateRange.customYmd);
+  const isMultiDay = dateRange.preset === '7d';
+  if (siteId) {
+    const rangeKey = getEffectiveRangeKey(dateRange, timeZone);
+    const cached = getCachedOverview(siteId, rangeKey);
+    if (cached) {
+      return {
+        footfall: cached.footfall ?? null,
+        prevFootfall: cached.prevFootfall ?? null,
+        avgDwellMinutes: cached.avgDwellMinutes ?? null,
+        prevAvgDwellMinutes: cached.prevAvgDwellMinutes ?? null,
+        occupancyBuckets: Array.isArray(cached.occupancyBuckets) ? cached.occupancyBuckets : null,
+        prevOccupancyBuckets: Array.isArray(cached.prevOccupancyBuckets)
+          ? cached.prevOccupancyBuckets
+          : [],
+        demographicsBuckets: Array.isArray(cached.demographicsBuckets)
+          ? cached.demographicsBuckets
+          : null,
+        isToday: bounds.isToday,
+        isMultiDay,
+      };
+    }
+  }
+  return {
+    footfall: null,
+    prevFootfall: null,
+    avgDwellMinutes: null,
+    prevAvgDwellMinutes: null,
+    occupancyBuckets: null,
+    prevOccupancyBuckets: [],
+    demographicsBuckets: null,
+    isToday: bounds.isToday,
+    isMultiDay,
+  };
+}
+
 export function OverviewPage() {
-  const { selectedSite, selectedSiteId, dateRange, sitesError, t } = useSite();
+  const { sites, selectedSite, selectedSiteId, dateRange, sitesError, t } = useSite();
   const {
     liveOccupancyBySite,
     liveFootfallDeltaBySite,
     resetSiteFootfallDelta,
   } = useSocket();
 
-  const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState('');
-  const [metrics, setMetrics] = useState({
-    footfall: 0,
-    prevFootfall: null,
-    avgDwellMinutes: 0,
-    prevAvgDwellMinutes: null,
-    occupancyBuckets: [],
-    prevOccupancyBuckets: [],
-    demographicsBuckets: [],
-    isToday: true,
-    isMultiDay: false,
-  });
-
   const timeZone = selectedSite?.timezone || 'UTC';
+  const rangeKey = useMemo(
+    () => getEffectiveRangeKey(dateRange, timeZone),
+    [dateRange, timeZone]
+  );
+
+  const [errorMsg, setErrorMsg] = useState('');
+  const [baselineLoading, setBaselineLoading] = useState(false);
+  const [metricsState, setMetricsState] = useState(() => ({
+    key: `${selectedSiteId}:${rangeKey}`,
+    data: buildInitialMetrics(selectedSiteId, timeZone, dateRange),
+  }));
+
+  // Synchronously resolve active view's metrics from cache on site/date switch (0ms lag)
+  const currentViewKey = `${selectedSiteId}:${rangeKey}`;
+  const metrics = useMemo(() => {
+    if (metricsState.key === currentViewKey) {
+      return metricsState.data;
+    }
+    return buildInitialMetrics(selectedSiteId, timeZone, dateRange);
+  }, [metricsState, currentViewKey, selectedSiteId, timeZone, dateRange]);
 
   useEffect(() => {
     if (!selectedSiteId) return undefined;
 
-    const controller = new AbortController();
-    const bounds = getRangeBounds(dateRange.preset, timeZone, dateRange.customYmd);
-    const isMultiDay = dateRange.preset === '7d';
+    let active = true;
+    const viewKey = `${selectedSiteId}:${rangeKey}`;
+    const cached = getCachedOverview(selectedSiteId, rangeKey);
+    const synced = buildInitialMetrics(selectedSiteId, timeZone, dateRange);
 
-    setLoading(true);
     setErrorMsg('');
+    setMetricsState({ key: viewKey, data: synced });
 
-    async function loadOverview() {
+    async function syncOverview() {
+      const hasCompletePrimary = Boolean(
+        cached &&
+          cached.footfall !== null &&
+          cached.avgDwellMinutes !== null &&
+          Array.isArray(cached.occupancyBuckets) &&
+          Array.isArray(cached.demographicsBuckets)
+      );
+
       try {
-        const currentPromises = [
-          analyticsApi.getFootfall(
-            { siteId: selectedSiteId, fromUtc: bounds.fromUtc, toUtc: bounds.toUtc },
-            controller.signal
-          ),
-          analyticsApi.getDwell(
-            { siteId: selectedSiteId, fromUtc: bounds.fromUtc, toUtc: bounds.toUtc },
-            controller.signal
-          ),
-          analyticsApi.getOccupancy(
-            { siteId: selectedSiteId, fromUtc: bounds.fromUtc, toUtc: bounds.toUtc },
-            controller.signal
-          ),
-          analyticsApi.getDemographics(
-            { siteId: selectedSiteId, fromUtc: bounds.fromUtc, toUtc: bounds.toUtc },
-            controller.signal
-          ),
-        ];
-
-        const prevPromises =
-          bounds.prevFromUtc !== undefined
-            ? [
-                analyticsApi.getFootfall(
-                  {
-                    siteId: selectedSiteId,
-                    fromUtc: bounds.prevFromUtc,
-                    toUtc: bounds.prevToUtc,
-                  },
-                  controller.signal
-                ),
-                analyticsApi.getDwell(
-                  {
-                    siteId: selectedSiteId,
-                    fromUtc: bounds.prevFromUtc,
-                    toUtc: bounds.prevToUtc,
-                  },
-                  controller.signal
-                ),
-                analyticsApi.getOccupancy(
-                  {
-                    siteId: selectedSiteId,
-                    fromUtc: bounds.prevFromUtc,
-                    toUtc: bounds.prevFullToUtc,
-                  },
-                  controller.signal
-                ),
-              ]
-            : [];
-
-        const [footfallRes, dwellRes, occRes, demoRes] = await Promise.all(currentPromises);
-        const prevSettled = prevPromises.length
-          ? await Promise.allSettled(prevPromises)
-          : [];
-
-        const prevFootfall =
-          prevSettled[0]?.status === 'fulfilled'
-            ? Number(prevSettled[0].value?.footfall ?? 0)
-            : null;
-        const prevAvgDwellMinutes =
-          prevSettled[1]?.status === 'fulfilled'
-            ? Number(prevSettled[1].value?.avgDwellMinutes ?? 0)
-            : null;
-        const prevOccupancyBuckets =
-          prevSettled[2]?.status === 'fulfilled' &&
-          Array.isArray(prevSettled[2].value?.buckets)
-            ? prevSettled[2].value.buckets
-            : [];
-
-        resetSiteFootfallDelta(selectedSiteId);
-
-        setMetrics({
-          footfall: Number(footfallRes?.footfall ?? 0),
-          prevFootfall,
-          avgDwellMinutes: Number(dwellRes?.avgDwellMinutes ?? 0),
-          prevAvgDwellMinutes,
-          occupancyBuckets: Array.isArray(occRes?.buckets) ? occRes.buckets : [],
-          prevOccupancyBuckets,
-          demographicsBuckets: Array.isArray(demoRes?.buckets) ? demoRes.buckets : [],
-          isToday: bounds.isToday,
-          isMultiDay,
-        });
-      } catch (err) {
-        if (err.name !== 'AbortError') {
-          setErrorMsg(err?.message || 'Failed to load dashboard analytics.');
+        if (!hasCompletePrimary || !isFresh(cached, ANALYTICS_STALE_MS)) {
+          await fetchOverviewPrimary(
+            { siteId: selectedSiteId, timeZone, dateRange },
+            (patch) => {
+              if (!active) return;
+              setMetricsState((prev) => {
+                const base =
+                  prev.key === viewKey
+                    ? prev.data
+                    : buildInitialMetrics(selectedSiteId, timeZone, dateRange);
+                return {
+                  key: viewKey,
+                  data: { ...base, ...patch },
+                };
+              });
+            }
+          );
+          if (active) {
+            resetSiteFootfallDelta(selectedSiteId);
+          }
         }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
+
+        // Load yesterday comparison baselines in background without blocking KPIs/charts
+        const updatedCache = getCachedOverview(selectedSiteId, rangeKey);
+        const hasBaselines = Boolean(
+          updatedCache &&
+            updatedCache.prevFootfall !== null &&
+            updatedCache.prevAvgDwellMinutes !== null &&
+            Array.isArray(updatedCache.prevOccupancyBuckets)
+        );
+
+        if (!hasBaselines || !isFresh(updatedCache, 60 * 1000)) {
+          if (active && !hasBaselines) setBaselineLoading(true);
+          fetchOverviewBaselines(
+            { siteId: selectedSiteId, timeZone, dateRange },
+            (patch) => {
+              if (!active) return;
+              setMetricsState((prev) => {
+                const base =
+                  prev.key === viewKey
+                    ? prev.data
+                    : buildInitialMetrics(selectedSiteId, timeZone, dateRange);
+                return {
+                  key: viewKey,
+                  data: { ...base, ...patch },
+                };
+              });
+            }
+          ).finally(() => {
+            if (active) setBaselineLoading(false);
+          });
+        }
+
+        // Prefetch Crowd Entries Page 1 so switching tabs is instant
+        const cachedEntries = getCachedEntries(selectedSiteId, rangeKey, 10, 1);
+        if (!isFresh(cachedEntries, ANALYTICS_STALE_MS)) {
+          fetchEntryExitCached({
+            siteId: selectedSiteId,
+            timeZone,
+            dateRange,
+            pageSize: 10,
+            pageNumber: 1,
+          }).catch(() => {});
+        }
+
+        // Gently warm remaining sites for instant dropdown switching
+        if (sites.length > 1) {
+          warmOtherSitesInBackground(sites, selectedSiteId, dateRange);
+        }
+      } catch (err) {
+        if (active && !hasCompletePrimary) {
+          setErrorMsg(err?.message || 'Failed to load dashboard analytics.');
         }
       }
     }
 
-    loadOverview();
-    return () => controller.abort();
-  }, [selectedSiteId, timeZone, dateRange, resetSiteFootfallDelta]);
+    syncOverview();
+    return () => {
+      active = false;
+    };
+  }, [selectedSiteId, timeZone, dateRange, rangeKey, resetSiteFootfallDelta, sites]);
 
   const liveSocketSite = selectedSiteId ? liveOccupancyBySite[selectedSiteId] : null;
   const liveFootfallIncrement =
     metrics.isToday && selectedSiteId ? liveFootfallDeltaBySite[selectedSiteId] || 0 : 0;
 
-  const displayedFootfall = metrics.footfall + liveFootfallIncrement;
+  const displayedFootfall = (metrics.footfall ?? 0) + liveFootfallIncrement;
 
   const displayedOccupancy = useMemo(() => {
     if (metrics.isToday && liveSocketSite && typeof liveSocketSite.siteOccupancy === 'number') {
       return liveSocketSite.siteOccupancy;
     }
-    const buckets = metrics.occupancyBuckets;
+    const buckets = metrics.occupancyBuckets || [];
     if (buckets.length === 0) return 0;
     const latest = buckets[buckets.length - 1];
     return Math.round(Number(latest?.avg ?? 0));
   }, [metrics.isToday, metrics.occupancyBuckets, liveSocketSite]);
 
+  const occupancyLoading =
+    !selectedSiteId ||
+    (metrics.occupancyBuckets === null &&
+      !(metrics.isToday && liveSocketSite && typeof liveSocketSite.siteOccupancy === 'number'));
+  const footfallLoading = !selectedSiteId || metrics.footfall === null;
+  const dwellLoading = !selectedSiteId || metrics.avgDwellMinutes === null;
+  const occChartLoading = !selectedSiteId || metrics.occupancyBuckets === null;
+  const demoLoading = !selectedSiteId || metrics.demographicsBuckets === null;
+
   const occupancyDelta = useMemo(() => {
-    const prevBuckets = metrics.prevOccupancyBuckets;
+    const prevBuckets = metrics.prevOccupancyBuckets || [];
+    const currentBuckets = metrics.occupancyBuckets || [];
     if (!prevBuckets.length) return null;
-    const latestCurrent = metrics.occupancyBuckets[metrics.occupancyBuckets.length - 1];
+    const latestCurrent = currentBuckets[currentBuckets.length - 1];
     let baseline = null;
 
     if (latestCurrent?.local) {
@@ -186,18 +246,19 @@ export function OverviewPage() {
     return computeDelta(displayedOccupancy, baseline);
   }, [displayedOccupancy, metrics.occupancyBuckets, metrics.prevOccupancyBuckets]);
 
-  const footfallDelta = useMemo(
-    () => computeDelta(displayedFootfall, metrics.prevFootfall),
-    [displayedFootfall, metrics.prevFootfall]
-  );
+  const footfallDelta = useMemo(() => {
+    if (metrics.footfall === null) return null;
+    return computeDelta(displayedFootfall, metrics.prevFootfall);
+  }, [displayedFootfall, metrics.footfall, metrics.prevFootfall]);
 
-  const dwellDelta = useMemo(
-    () => computeDelta(metrics.avgDwellMinutes, metrics.prevAvgDwellMinutes),
-    [metrics.avgDwellMinutes, metrics.prevAvgDwellMinutes]
-  );
+  const dwellDelta = useMemo(() => {
+    if (metrics.avgDwellMinutes === null) return null;
+    return computeDelta(metrics.avgDwellMinutes, metrics.prevAvgDwellMinutes);
+  }, [metrics.avgDwellMinutes, metrics.prevAvgDwellMinutes]);
 
   const occupancyChartData = useMemo(() => {
-    const mapped = metrics.occupancyBuckets.map((bucket) => ({
+    const buckets = metrics.occupancyBuckets || [];
+    const mapped = buckets.map((bucket) => ({
       label: formatBucketLabel(bucket, metrics.isMultiDay),
       occupancy: Math.round(Number(bucket.avg ?? 0) * 10) / 10,
     }));
@@ -215,15 +276,14 @@ export function OverviewPage() {
     return mapped;
   }, [metrics.occupancyBuckets, metrics.isMultiDay, metrics.isToday, liveSocketSite]);
 
-  const demographicsChartData = useMemo(
-    () =>
-      metrics.demographicsBuckets.map((bucket) => ({
-        label: formatBucketLabel(bucket, metrics.isMultiDay),
-        male: Math.round(Number(bucket.male ?? 0) * 10) / 10,
-        female: Math.round(Number(bucket.female ?? 0) * 10) / 10,
-      })),
-    [metrics.demographicsBuckets, metrics.isMultiDay]
-  );
+  const demographicsChartData = useMemo(() => {
+    const buckets = metrics.demographicsBuckets || [];
+    return buckets.map((bucket) => ({
+      label: formatBucketLabel(bucket, metrics.isMultiDay),
+      male: Math.round(Number(bucket.male ?? 0) * 10) / 10,
+      female: Math.round(Number(bucket.female ?? 0) * 10) / 10,
+    }));
+  }, [metrics.demographicsBuckets, metrics.isMultiDay]);
 
   const { maleTotal, femaleTotal } = useMemo(() => {
     const sumMale = demographicsChartData.reduce((acc, row) => acc + row.male, 0);
@@ -256,7 +316,10 @@ export function OverviewPage() {
       <h2 className="ks-section-title">{t('occupancy')}</h2>
 
       <KpiCards
-        loading={loading}
+        occupancyLoading={occupancyLoading}
+        footfallLoading={footfallLoading}
+        dwellLoading={dwellLoading}
+        baselineLoading={baselineLoading}
         liveOccupancy={displayedOccupancy}
         occupancyDelta={occupancyDelta}
         footfall={displayedFootfall}
@@ -269,7 +332,7 @@ export function OverviewPage() {
 
       <OccupancyChart
         data={occupancyChartData}
-        loading={loading}
+        loading={occChartLoading}
         showLiveMarker={metrics.isToday}
       />
 
@@ -280,11 +343,11 @@ export function OverviewPage() {
           <DemographicsPieCard
             maleTotal={maleTotal}
             femaleTotal={femaleTotal}
-            loading={loading}
+            loading={demoLoading}
           />
         </Col>
         <Col lg={8}>
-          <DemographicsTrendCard data={demographicsChartData} loading={loading} />
+          <DemographicsTrendCard data={demographicsChartData} loading={demoLoading} />
         </Col>
       </Row>
     </div>

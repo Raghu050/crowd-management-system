@@ -5,16 +5,37 @@ import { useAuth } from './AuthContext';
 
 const SocketContext = createContext(null);
 const MAX_ALERTS = 60;
+const LIVE_OCC_STORAGE_KEY = 'kloudspot_live_occ_v1';
+const ALERTS_STORAGE_KEY = 'kloudspot_recent_alerts_v1';
+
+function readSessionJson(key, fallback) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeSessionJson(key, value) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage limits
+  }
+}
 
 export function SocketProvider({ children }) {
   const { isAuthenticated, token } = useAuth();
   const socketRef = useRef(null);
 
   const [isConnected, setIsConnected] = useState(false);
-  const [alerts, setAlerts] = useState([]);
+  const [alerts, setAlerts] = useState(() => readSessionJson(ALERTS_STORAGE_KEY, []));
   const [unreadCount, setUnreadCount] = useState(0);
   const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
-  const [liveOccupancyBySite, setLiveOccupancyBySite] = useState({});
+  const [liveOccupancyBySite, setLiveOccupancyBySite] = useState(() =>
+    readSessionJson(LIVE_OCC_STORAGE_KEY, {})
+  );
   const [liveFootfallDeltaBySite, setLiveFootfallDeltaBySite] = useState({});
 
   const drawerOpenRef = useRef(false);
@@ -33,6 +54,12 @@ export function SocketProvider({ children }) {
       setUnreadCount(0);
       setLiveOccupancyBySite({});
       setLiveFootfallDeltaBySite({});
+      try {
+        sessionStorage.removeItem(ALERTS_STORAGE_KEY);
+        sessionStorage.removeItem(LIVE_OCC_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
       return undefined;
     }
 
@@ -60,17 +87,21 @@ export function SocketProvider({ children }) {
 
     socket.on('live_occupancy', (data) => {
       if (!data || !data.siteId) return;
-      setLiveOccupancyBySite((prev) => ({
-        ...prev,
-        [data.siteId]: {
-          siteId: data.siteId,
-          siteOccupancy: Number(data.siteOccupancy ?? data.occupancy ?? 0),
-          zoneId: data.zoneId,
-          zoneOccupancy: Number(data.zoneOccupancy ?? 0),
-          genderCount: data.genderCount || null,
-          ts: data.ts || Date.now(),
-        },
-      }));
+      setLiveOccupancyBySite((prev) => {
+        const next = {
+          ...prev,
+          [data.siteId]: {
+            siteId: data.siteId,
+            siteOccupancy: Number(data.siteOccupancy ?? data.occupancy ?? 0),
+            zoneId: data.zoneId,
+            zoneOccupancy: Number(data.zoneOccupancy ?? 0),
+            genderCount: data.genderCount || null,
+            ts: data.ts || Date.now(),
+          },
+        };
+        writeSessionJson(LIVE_OCC_STORAGE_KEY, next);
+        return next;
+      });
     });
 
     socket.on('alert', (data) => {
@@ -91,21 +122,20 @@ export function SocketProvider({ children }) {
         if (prev.some((item) => item.id === alertItem.id)) {
           return prev;
         }
-        return [alertItem, ...prev].slice(0, MAX_ALERTS);
+        const next = [alertItem, ...prev].slice(0, MAX_ALERTS);
+        writeSessionJson(ALERTS_STORAGE_KEY, next.slice(0, 25));
+        return next;
       });
 
       if (!drawerOpenRef.current) {
         setUnreadCount((prev) => prev + 1);
       }
 
-      if (alertItem.siteId && (alertItem.direction === 'entry' || alertItem.direction === 'zone-entry')) {
-        // Track real-time entry increments per site since last analytics fetch
-        if (alertItem.direction === 'entry') {
-          setLiveFootfallDeltaBySite((prev) => ({
-            ...prev,
-            [alertItem.siteId]: (prev[alertItem.siteId] || 0) + 1,
-          }));
-        }
+      if (alertItem.siteId && alertItem.direction === 'entry') {
+        setLiveFootfallDeltaBySite((prev) => ({
+          ...prev,
+          [alertItem.siteId]: (prev[alertItem.siteId] || 0) + 1,
+        }));
       }
     });
 

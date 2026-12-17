@@ -4,7 +4,17 @@ import { TrendingDown, TrendingUp } from 'lucide-react';
 import { formatDwellKpi } from '../../utils/dateUtils';
 import { useSite } from '../../context/SiteContext';
 
-function TrendComparison({ delta, t }) {
+function TrendComparison({ delta, baselineLoading, t }) {
+  if (!delta && baselineLoading) {
+    return (
+      <div className="ks-kpi-trend">
+        <Placeholder animation="glow">
+          <Placeholder xs={6} size="xs" />
+        </Placeholder>
+      </div>
+    );
+  }
+
   if (!delta) {
     return (
       <div className="ks-kpi-trend">
@@ -35,6 +45,10 @@ function TrendComparison({ delta, t }) {
 
 export function KpiCards({
   loading,
+  occupancyLoading,
+  footfallLoading,
+  dwellLoading,
+  baselineLoading = false,
   liveOccupancy,
   occupancyDelta,
   footfall,
@@ -45,6 +59,9 @@ export function KpiCards({
   isLiveStreaming,
 }) {
   const { t } = useSite();
+  const isOccLoading = occupancyLoading ?? loading;
+  const isFootfallLoading = footfallLoading ?? loading;
+  const isDwellLoading = dwellLoading ?? loading;
 
   return (
     <Row className="g-3 mb-3">
@@ -73,7 +90,7 @@ export function KpiCards({
                 )}
               </div>
 
-              {loading ? (
+              {isOccLoading ? (
                 <Placeholder animation="glow">
                   <Placeholder xs={5} size="lg" className="mb-2" />
                   <Placeholder xs={7} size="sm" />
@@ -83,7 +100,11 @@ export function KpiCards({
                   <div className="ks-kpi-value">
                     {Number(liveOccupancy || 0).toLocaleString()}
                   </div>
-                  <TrendComparison delta={occupancyDelta} t={t} />
+                  <TrendComparison
+                    delta={occupancyDelta}
+                    baselineLoading={baselineLoading}
+                    t={t}
+                  />
                 </>
               )}
             </div>
@@ -93,7 +114,7 @@ export function KpiCards({
                 {isToday ? t('todaysFootfall') : t('periodFootfall')}
               </div>
 
-              {loading ? (
+              {isFootfallLoading ? (
                 <Placeholder animation="glow">
                   <Placeholder xs={5} size="lg" className="mb-2" />
                   <Placeholder xs={7} size="sm" />
@@ -103,7 +124,11 @@ export function KpiCards({
                   <div className="ks-kpi-value">
                     {Number(footfall || 0).toLocaleString()}
                   </div>
-                  <TrendComparison delta={footfallDelta} t={t} />
+                  <TrendComparison
+                    delta={footfallDelta}
+                    baselineLoading={baselineLoading}
+                    t={t}
+                  />
                 </>
               )}
             </div>
@@ -116,7 +141,7 @@ export function KpiCards({
           <div className="ks-kpi-cell h-100">
             <div className="ks-kpi-label">{t('avgDwellTime')}</div>
 
-            {loading ? (
+            {isDwellLoading ? (
               <Placeholder animation="glow">
                 <Placeholder xs={7} size="lg" className="mb-2" />
                 <Placeholder xs={7} size="sm" />
@@ -124,7 +149,11 @@ export function KpiCards({
             ) : (
               <>
                 <div className="ks-kpi-value">{formatDwellKpi(avgDwellMinutes)}</div>
-                <TrendComparison delta={dwellDelta} t={t} />
+                <TrendComparison
+                  delta={dwellDelta}
+                  baselineLoading={baselineLoading}
+                  t={t}
+                />
               </>
             )}
           </div>

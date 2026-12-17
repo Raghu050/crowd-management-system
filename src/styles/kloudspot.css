@@ -798,6 +798,32 @@ body,
   overflow: hidden;
 }
 
+.ks-table-card.is-refreshing tbody {
+  opacity: 0.62;
+  transition: opacity 0.15s ease;
+}
+
+.ks-refresh-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 4;
+  background: linear-gradient(90deg, transparent 0%, var(--ks-teal-primary) 50%, transparent 100%);
+  background-size: 40% 100%;
+  animation: ksSlideProgress 1s linear infinite;
+}
+
+@keyframes ksSlideProgress {
+  0% {
+    background-position: -40% 0;
+  }
+  100% {
+    background-position: 140% 0;
+  }
+}
+
 .ks-entries-table {
   margin-bottom: 0 !important;
   font-size: 0.86rem;

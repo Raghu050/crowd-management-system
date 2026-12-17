@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { sitesApi } from '../services/api';
+import { getCachedSites } from '../services/dataCache';
+import { getPreferredSiteId, loadSitesCached } from '../services/prefetch';
 import { useAuth } from './AuthContext';
 import { getTranslator } from '../utils/i18n';
 
@@ -8,13 +9,13 @@ const SELECTED_SITE_KEY = 'kloudspot_selected_site_id';
 
 export function SiteProvider({ children }) {
   const { isAuthenticated } = useAuth();
-  const [sites, setSites] = useState([]);
+  const [sites, setSites] = useState(() => {
+    const cached = getCachedSites();
+    return cached?.sites || [];
+  });
   const [selectedSiteId, setSelectedSiteIdState] = useState(() => {
-    try {
-      return sessionStorage.getItem(SELECTED_SITE_KEY) || '';
-    } catch {
-      return '';
-    }
+    const cached = getCachedSites();
+    return getPreferredSiteId(cached?.sites || []);
   });
   const [sitesLoading, setSitesLoading] = useState(false);
   const [sitesError, setSitesError] = useState('');
@@ -24,12 +25,14 @@ export function SiteProvider({ children }) {
   });
   const [language, setLanguage] = useState('en');
 
-  const fetchSites = useCallback(async (signal) => {
-    setSitesLoading(true);
+  const fetchSites = useCallback(async ({ force = false } = {}) => {
+    const hasCached = Boolean(getCachedSites()?.sites?.length);
+    if (!hasCached) {
+      setSitesLoading(true);
+    }
     setSitesError('');
     try {
-      const list = await sitesApi.getAll(signal);
-      const normalized = Array.isArray(list) ? list : list?.sites || [];
+      const normalized = await loadSitesCached({ force });
       setSites(normalized);
       setSelectedSiteIdState((prev) => {
         const exists = normalized.some((s) => s.siteId === prev);
@@ -42,7 +45,7 @@ export function SiteProvider({ children }) {
         return nextId;
       });
     } catch (err) {
-      if (err.name !== 'AbortError') {
+      if (!hasCached) {
         setSitesError(err?.message || 'Unable to load sites.');
       }
     } finally {
@@ -52,12 +55,15 @@ export function SiteProvider({ children }) {
 
   useEffect(() => {
     if (!isAuthenticated) {
-      setSites([]);
-      return undefined;
+      return;
     }
-    const controller = new AbortController();
-    fetchSites(controller.signal);
-    return () => controller.abort();
+    // Hydrate from persistent cache synchronously if sites wasn't populated yet
+    const cached = getCachedSites();
+    if (cached?.sites?.length) {
+      setSites((prev) => (prev.length === 0 ? cached.sites : prev));
+      setSelectedSiteIdState((prev) => prev || getPreferredSiteId(cached.sites));
+    }
+    fetchSites();
   }, [isAuthenticated, fetchSites]);
 
   const setSelectedSiteId = useCallback((siteId) => {
@@ -88,7 +94,7 @@ export function SiteProvider({ children }) {
       setSelectedSiteId,
       sitesLoading,
       sitesError,
-      refreshSites: () => fetchSites(),
+      refreshSites: () => fetchSites({ force: true }),
       dateRange,
       setDateRange,
       language,

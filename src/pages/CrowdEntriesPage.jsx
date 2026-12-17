@@ -1,10 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Spinner, Table } from 'react-bootstrap';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { analyticsApi } from '../services/api';
 import { useSite } from '../context/SiteContext';
+import {
+  ANALYTICS_STALE_MS,
+  getCachedEntries,
+  isFresh,
+} from '../services/dataCache';
+import { fetchEntryExitCached } from '../services/prefetch';
 import { DateRangeSelector } from '../components/layout/DateRangeSelector';
-import { formatDwellTable, formatTime12h, getRangeBounds } from '../utils/dateUtils';
+import {
+  formatDwellTable,
+  formatTime12h,
+  getEffectiveRangeKey,
+} from '../utils/dateUtils';
 
 const PAGE_SIZE = 10;
 
@@ -71,17 +80,30 @@ function buildPaginationItems(currentPage, totalPages) {
   ];
 }
 
+function readCachedPage(siteId, rangeKey, pageNumber) {
+  if (!siteId) return null;
+  return getCachedEntries(siteId, rangeKey, PAGE_SIZE, pageNumber);
+}
+
 export function CrowdEntriesPage() {
   const { selectedSite, selectedSiteId, dateRange, sitesError, t } = useSite();
   const timeZone = selectedSite?.timezone || 'UTC';
+  const rangeKey = useMemo(
+    () => getEffectiveRangeKey(dateRange, timeZone),
+    [dateRange, timeZone]
+  );
 
   const [pageNumber, setPageNumber] = useState(1);
-  const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
-  const [tableData, setTableData] = useState({
-    records: [],
-    totalRecords: 0,
-    totalPages: 1,
+  const [isFetchingUncached, setIsFetchingUncached] = useState(false);
+
+  const [tableState, setTableState] = useState(() => {
+    const cached = readCachedPage(selectedSiteId, rangeKey, 1);
+    return {
+      key: `${selectedSiteId}:${rangeKey}:1`,
+      data: cached || { records: [], totalRecords: 0, totalPages: 1 },
+      hasData: Boolean(cached),
+    };
   });
 
   // Reset to page 1 when site or date filter changes
@@ -89,51 +111,89 @@ export function CrowdEntriesPage() {
     setPageNumber(1);
   }, [selectedSiteId, dateRange]);
 
+  const currentViewPrefix = `${selectedSiteId}:${rangeKey}:`;
+  const activeCached = readCachedPage(selectedSiteId, rangeKey, pageNumber);
+  const sameSiteAndRangeFallback =
+    tableState.hasData &&
+    tableState.key.startsWith(currentViewPrefix) &&
+    tableState.data.records.length > 0;
+
+  // Immediately show cached page, or keep current site's rows while an uncached page loads
+  const displayedTable =
+    activeCached ||
+    (sameSiteAndRangeFallback
+      ? tableState.data
+      : { records: [], totalRecords: 0, totalPages: 1 });
+  const showInitialSpinner = !activeCached && !sameSiteAndRangeFallback;
+  const showSubtleRefreshBar =
+    !activeCached && isFetchingUncached && sameSiteAndRangeFallback;
+
   useEffect(() => {
     if (!selectedSiteId) return undefined;
 
-    const controller = new AbortController();
-    const bounds = getRangeBounds(dateRange.preset, timeZone, dateRange.customYmd);
+    let active = true;
+    const viewKey = `${selectedSiteId}:${rangeKey}:${pageNumber}`;
+    const cached = readCachedPage(selectedSiteId, rangeKey, pageNumber);
 
-    setLoading(true);
     setErrorMsg('');
+    if (cached) {
+      setTableState({ key: viewKey, data: cached, hasData: true });
+      setIsFetchingUncached(false);
+    } else {
+      setIsFetchingUncached(true);
+    }
 
     async function loadEntries() {
       try {
-        const res = await analyticsApi.getEntryExit(
-          {
+        let latestData = cached;
+        if (!cached || !isFresh(cached, ANALYTICS_STALE_MS)) {
+          latestData = await fetchEntryExitCached({
             siteId: selectedSiteId,
-            fromUtc: bounds.fromUtc,
-            toUtc: bounds.toUtc,
+            timeZone,
+            dateRange,
             pageSize: PAGE_SIZE,
             pageNumber,
-          },
-          controller.signal
-        );
+          });
+          if (active && latestData) {
+            setTableState({ key: viewKey, data: latestData, hasData: true });
+          }
+        }
 
-        setTableData({
-          records: Array.isArray(res?.records) ? res.records : [],
-          totalRecords: Number(res?.totalRecords ?? 0),
-          totalPages: Math.max(1, Number(res?.totalPages ?? 1)),
-        });
+        // Prefetch next page in background so pagination feels instant
+        const totalPages = latestData?.totalPages || 1;
+        const nextPage = pageNumber + 1;
+        if (nextPage <= totalPages) {
+          const nextCached = readCachedPage(selectedSiteId, rangeKey, nextPage);
+          if (!isFresh(nextCached, ANALYTICS_STALE_MS)) {
+            fetchEntryExitCached({
+              siteId: selectedSiteId,
+              timeZone,
+              dateRange,
+              pageSize: PAGE_SIZE,
+              pageNumber: nextPage,
+            }).catch(() => {});
+          }
+        }
       } catch (err) {
-        if (err.name !== 'AbortError') {
+        if (active && !cached) {
           setErrorMsg(err?.message || 'Failed to load crowd entry-exit records.');
         }
       } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
+        if (active) {
+          setIsFetchingUncached(false);
         }
       }
     }
 
     loadEntries();
-    return () => controller.abort();
-  }, [selectedSiteId, timeZone, dateRange, pageNumber]);
+    return () => {
+      active = false;
+    };
+  }, [selectedSiteId, timeZone, dateRange, rangeKey, pageNumber]);
 
   const paginationItems = useMemo(
-    () => buildPaginationItems(pageNumber, tableData.totalPages),
-    [pageNumber, tableData.totalPages]
+    () => buildPaginationItems(pageNumber, displayedTable.totalPages),
+    [pageNumber, displayedTable.totalPages]
   );
 
   return (
@@ -149,7 +209,8 @@ export function CrowdEntriesPage() {
         </Alert>
       )}
 
-      <div className="ks-table-card">
+      <div className={`ks-table-card position-relative ${showSubtleRefreshBar ? 'is-refreshing' : ''}`}>
+        {showSubtleRefreshBar && <div className="ks-refresh-bar" aria-hidden="true" />}
         <Table responsive className="ks-entries-table">
           <thead>
             <tr>
@@ -161,20 +222,20 @@ export function CrowdEntriesPage() {
             </tr>
           </thead>
           <tbody>
-            {loading ? (
+            {showInitialSpinner ? (
               <tr>
                 <td colSpan={5} className="text-center py-5">
                   <Spinner animation="border" size="sm" style={{ color: '#4b9691' }} />
                 </td>
               </tr>
-            ) : tableData.records.length === 0 ? (
+            ) : displayedTable.records.length === 0 ? (
               <tr>
                 <td colSpan={5} className="text-center text-muted py-5">
                   {t('noRecords')}
                 </td>
               </tr>
             ) : (
-              tableData.records.map((rec, idx) => {
+              displayedTable.records.map((rec, idx) => {
                 const avatar = getAvatarBadge(rec.personName);
                 const rowKey = `${rec.personId || idx}-${rec.entryUtc || idx}`;
                 return (
@@ -215,7 +276,7 @@ export function CrowdEntriesPage() {
         </Table>
       </div>
 
-      {!loading && tableData.totalRecords > 0 && (
+      {displayedTable.totalRecords > 0 && (
         <div className="d-flex flex-column align-items-center gap-2 mt-3">
           <nav className="ks-pagination-bar mt-0" aria-label="Crowd entries pagination">
             <button
@@ -252,8 +313,8 @@ export function CrowdEntriesPage() {
             <button
               type="button"
               className="ks-page-btn"
-              disabled={pageNumber >= tableData.totalPages}
-              onClick={() => setPageNumber((p) => Math.min(tableData.totalPages, p + 1))}
+              disabled={pageNumber >= displayedTable.totalPages}
+              onClick={() => setPageNumber((p) => Math.min(displayedTable.totalPages, p + 1))}
               aria-label="Next page"
             >
               <ChevronRight size={16} />
@@ -261,8 +322,8 @@ export function CrowdEntriesPage() {
           </nav>
 
           <div className="text-muted" style={{ fontSize: '0.75rem' }}>
-            Page {pageNumber} of {tableData.totalPages.toLocaleString()} &bull;{' '}
-            {tableData.totalRecords.toLocaleString()} total records
+            Page {pageNumber} of {displayedTable.totalPages.toLocaleString()} &bull;{' '}
+            {displayedTable.totalRecords.toLocaleString()} total records
           </div>
         </div>
       )}
