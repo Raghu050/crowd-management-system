@@ -135,6 +135,7 @@ export function OccupancyChart({ data, loading, showLiveMarker }) {
                 strokeWidth={2}
                 fillOpacity={1}
                 fill="url(#occupancyAreaGradient)"
+                isAnimationActive={false}
                 activeDot={{ r: 4, fill: '#4b9691', stroke: '#ffffff', strokeWidth: 2 }}
               />
               {showLiveMarker && latestLabel && (

@@ -51,9 +51,9 @@ function getPreviousYmd(ymd) {
 }
 
 /**
- * Fetch the entire Overview payload (KPIs + charts + yesterday baselines) in one coordinated
- * batch so all Overview data displays together at the exact same moment.
- * Historical yesterday baselines are cached separately so they aren't re-fetched every time.
+ * Fetch the entire Overview payload (KPIs + charts + yesterday baselines) without
+ * exceeding the browser's 6-connection-per-origin HTTP/1.1 limit, then return one
+ * unified bundle so all Overview widgets display at the exact same moment.
  */
 export async function fetchOverviewBundle({
   siteId,
@@ -72,64 +72,75 @@ export async function fetchOverviewBundle({
     const needBaseline =
       bounds.prevFromUtc !== undefined && !isFresh(cachedBase, HISTORICAL_STALE_MS);
 
-    const primaryPromise = Promise.all([
+    // Run only the 4 primary endpoints first so they finish fast without server/socket contention
+    const [footfallRes, dwellRes, occRes, demoRes] = await Promise.all([
       analyticsApi.getFootfall(payload),
       analyticsApi.getDwell(payload),
       analyticsApi.getOccupancy(payload),
       analyticsApi.getDemographics(payload),
     ]);
 
-    const baselinePromise = needBaseline
-      ? Promise.race([
-          Promise.allSettled([
-            analyticsApi.getFootfall({
-              siteId,
-              fromUtc: bounds.prevFromUtc,
-              toUtc: bounds.prevToUtc,
-            }),
-            analyticsApi.getDwell({
-              siteId,
-              fromUtc: bounds.prevFromUtc,
-              toUtc: bounds.prevToUtc,
-            }),
-            analyticsApi.getOccupancy({
-              siteId,
-              fromUtc: bounds.prevFromUtc,
-              toUtc: bounds.prevFullToUtc,
-            }),
-          ]),
-          new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
-        ])
-      : Promise.resolve(null);
-
-    const [[footfallRes, dwellRes, occRes, demoRes], baselineSettled] =
-      await Promise.all([primaryPromise, baselinePromise]);
-
     let prevFootfall = cachedBase?.prevFootfall ?? null;
     let prevAvgDwellMinutes = cachedBase?.prevAvgDwellMinutes ?? null;
     let prevOccupancyBuckets = cachedBase?.prevOccupancyBuckets ?? [];
 
-    if (baselineSettled) {
-      prevFootfall =
-        baselineSettled[0]?.status === 'fulfilled'
-          ? Number(baselineSettled[0].value?.footfall ?? 0)
-          : prevFootfall;
-      prevAvgDwellMinutes =
-        baselineSettled[1]?.status === 'fulfilled'
-          ? Number(baselineSettled[1].value?.avgDwellMinutes ?? 0)
-          : prevAvgDwellMinutes;
-      prevOccupancyBuckets =
-        baselineSettled[2]?.status === 'fulfilled' &&
-        Array.isArray(baselineSettled[2].value?.buckets)
-          ? baselineSettled[2].value.buckets
-          : prevOccupancyBuckets;
+    if (needBaseline) {
+      const baselineJob = Promise.allSettled([
+        analyticsApi.getFootfall({
+          siteId,
+          fromUtc: bounds.prevFromUtc,
+          toUtc: bounds.prevToUtc,
+        }),
+        analyticsApi.getDwell({
+          siteId,
+          fromUtc: bounds.prevFromUtc,
+          toUtc: bounds.prevToUtc,
+        }),
+        analyticsApi.getOccupancy({
+          siteId,
+          fromUtc: bounds.prevFromUtc,
+          toUtc: bounds.prevFullToUtc,
+        }),
+      ]).then((settled) => {
+        const nextBase = {
+          prevFootfall:
+            settled[0]?.status === 'fulfilled'
+              ? Number(settled[0].value?.footfall ?? 0)
+              : prevFootfall,
+          prevAvgDwellMinutes:
+            settled[1]?.status === 'fulfilled'
+              ? Number(settled[1].value?.avgDwellMinutes ?? 0)
+              : prevAvgDwellMinutes,
+          prevOccupancyBuckets:
+            settled[2]?.status === 'fulfilled' &&
+            Array.isArray(settled[2].value?.buckets)
+              ? settled[2].value.buckets
+              : prevOccupancyBuckets,
+        };
+        if (prevYmd) {
+          setCachedBaseline(siteId, prevYmd, nextBase);
+        }
+        const existingOv = getCachedOverview(siteId, rangeKey);
+        if (existingOv && existingOv.prevFootfall === null) {
+          setCachedOverview(siteId, rangeKey, {
+            ...existingOv,
+            ...nextBase,
+          });
+        }
+        return nextBase;
+      });
 
-      if (prevYmd) {
-        setCachedBaseline(siteId, prevYmd, {
-          prevFootfall,
-          prevAvgDwellMinutes,
-          prevOccupancyBuckets,
-        });
+      // Wait up to 1.8s for yesterday comparisons so all data renders together quickly;
+      // if slower, baselineJob still completes & caches for future renders.
+      const fastBase = await Promise.race([
+        baselineJob,
+        new Promise((resolve) => setTimeout(() => resolve(null), 1800)),
+      ]);
+
+      if (fastBase) {
+        prevFootfall = fastBase.prevFootfall;
+        prevAvgDwellMinutes = fastBase.prevAvgDwellMinutes;
+        prevOccupancyBuckets = fastBase.prevOccupancyBuckets;
       }
     }
 
@@ -178,7 +189,6 @@ export async function fetchEntryExitCached({
 
 /**
  * Kick off right after login so Overview data is already loading while React routes to /overview.
- * Only warms the active site's Overview so we don't contend with the NDJSON reader on the server.
  */
 export function prefetchInitialSession() {
   if (!getStoredToken()) return;

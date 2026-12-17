@@ -119,6 +119,7 @@ export function DemographicsTrendCard({ data, loading }) {
                 strokeWidth={2}
                 fillOpacity={1}
                 fill="url(#maleAreaGradient)"
+                isAnimationActive={false}
                 activeDot={{ r: 4, fill: '#5d9b97', stroke: '#ffffff', strokeWidth: 2 }}
               />
               <Area
@@ -129,6 +130,7 @@ export function DemographicsTrendCard({ data, loading }) {
                 strokeWidth={2}
                 fillOpacity={1}
                 fill="url(#femaleAreaGradient)"
+                isAnimationActive={false}
                 activeDot={{ r: 4, fill: '#9ccbc8', stroke: '#ffffff', strokeWidth: 2 }}
               />
             </AreaChart>

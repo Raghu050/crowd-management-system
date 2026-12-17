@@ -55,6 +55,7 @@ export function DemographicsPieCard({ maleTotal, femaleTotal, loading }) {
                   startAngle={90}
                   endAngle={-270}
                   stroke="none"
+                  isAnimationActive={false}
                 >
                   {pieData.map((entry, idx) => (
                     <Cell key={idx} fill={entry.color} />
