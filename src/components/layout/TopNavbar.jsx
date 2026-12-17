@@ -104,12 +104,12 @@ export function TopNavbar({ onOpenMobileSidebar }) {
           </button>
           <button
             type="button"
-            className={`ks-lang-option ${language === 'hi' ? 'active' : ''}`}
-            onClick={() => setLanguage('hi')}
-            aria-pressed={language === 'hi'}
-            title="Hindi (हि)"
+            className={`ks-lang-option ${language === 'ar' ? 'active' : ''}`}
+            onClick={() => setLanguage('ar')}
+            aria-pressed={language === 'ar'}
+            title="Arabic (ع)"
           >
-            हि
+            ع
           </button>
         </div>
 

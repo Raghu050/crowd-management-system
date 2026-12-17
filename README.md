@@ -11,7 +11,7 @@ A responsive Single-Page Application (SPA) built for the **Kloudspot Frontend So
 - **Socket.IO Client** (`live_occupancy` and `alert` real-time streams)
 - **Lucide React**
 - **React Context API** (`AuthContext`, `SiteContext`, `SocketContext`)
-- **Language Toggle**: English (`En`) and Hindi (`हि`)
+- **Language Toggle**: English (`En`) and Arabic (`ع`)
 
 ## Features
 

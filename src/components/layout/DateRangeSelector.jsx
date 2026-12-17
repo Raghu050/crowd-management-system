@@ -8,7 +8,7 @@ function formatDisplayDate(ymd, language) {
   const [y, m, d] = ymd.split('-').map(Number);
   if (!y || !m || !d) return ymd;
   try {
-    return new Intl.DateTimeFormat(language === 'hi' ? 'hi-IN' : 'en-GB', {
+    return new Intl.DateTimeFormat(language === 'ar' ? 'ar-AE' : 'en-GB', {
       day: '2-digit',
       month: 'short',
       year: 'numeric',

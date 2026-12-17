@@ -81,7 +81,7 @@ export function SiteProvider({ children }) {
   );
 
   const toggleLanguage = useCallback(() => {
-    setLanguage((prev) => (prev === 'en' ? 'hi' : 'en'));
+    setLanguage((prev) => (prev === 'en' ? 'ar' : 'en'));
   }, []);
 
   const t = useMemo(() => getTranslator(language), [language]);

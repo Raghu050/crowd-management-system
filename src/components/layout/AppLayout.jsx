@@ -11,8 +11,8 @@ export function AppLayout() {
   const { language } = useSite();
 
   useEffect(() => {
-    document.documentElement.dir = 'ltr';
-    document.documentElement.lang = language === 'hi' ? 'hi' : 'en';
+    document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr';
+    document.documentElement.lang = language === 'ar' ? 'ar' : 'en';
   }, [language]);
 
   return (

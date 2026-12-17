@@ -314,7 +314,7 @@ body,
 .ks-nav-item.active::before {
   content: '';
   position: absolute;
-  left: -4px;
+  inset-inline-start: -4px;
   top: 7px;
   bottom: 7px;
   width: 4px;
@@ -664,7 +664,11 @@ body,
 }
 
 .ks-kpi-cell + .ks-kpi-cell {
-  border-left: 1px solid #eef0f3;
+  border-inline-start: 1px solid #eef0f3;
+}
+
+.recharts-wrapper {
+  direction: ltr;
 }
 
 .ks-kpi-label {
@@ -1060,7 +1064,12 @@ body,
     transform: translateX(-100%);
   }
 
-  .ks-sidebar.mobile-open {
+  [dir='rtl'] .ks-sidebar {
+    transform: translateX(100%);
+  }
+
+  .ks-sidebar.mobile-open,
+  [dir='rtl'] .ks-sidebar.mobile-open {
     transform: translateX(0);
   }
 
@@ -1080,7 +1089,7 @@ body,
   }
 
   .ks-kpi-cell + .ks-kpi-cell {
-    border-left: none;
+    border-inline-start: none;
     border-top: 1px solid #eef0f3;
   }
 }
