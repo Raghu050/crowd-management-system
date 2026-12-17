@@ -62,6 +62,23 @@ export function registerUnauthorizedHandler(handler) {
   unauthorizedHandler = handler;
 }
 
+async function fetchWithTransientRetry(url, options) {
+  try {
+    const res = await fetch(url, options);
+    if (res.status >= 502 && res.status <= 504 && !options.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 250));
+      return fetch(url, options);
+    }
+    return res;
+  } catch (err) {
+    if (err?.name === 'AbortError' || options.signal?.aborted) {
+      throw err;
+    }
+    await new Promise((r) => setTimeout(r, 250));
+    return fetch(url, options);
+  }
+}
+
 async function apiRequest(path, { method = 'GET', body, auth = true, signal } = {}) {
   const headers = {
     'Content-Type': 'application/json',
@@ -74,7 +91,7 @@ async function apiRequest(path, { method = 'GET', body, auth = true, signal } = 
     }
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetchWithTransientRetry(`${API_BASE_URL}${path}`, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,

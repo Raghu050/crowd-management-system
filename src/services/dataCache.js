@@ -8,13 +8,17 @@ const PREFIX = 'kloudspot_swr_v1_';
 const SITES_KEY = `${PREFIX}sites`;
 const OVERVIEW_INDEX_KEY = `${PREFIX}overview_idx`;
 const ENTRIES_INDEX_KEY = `${PREFIX}entries_idx`;
+const BASELINE_INDEX_KEY = `${PREFIX}baseline_idx`;
 
 const MAX_OVERVIEW_ITEMS = 16;
 const MAX_ENTRIES_ITEMS = 24;
+const MAX_BASELINE_ITEMS = 16;
 
-// Freshness window: within 20s, avoid re-hitting heavy NDJSON analytics endpoints
-export const ANALYTICS_STALE_MS = 20 * 1000;
-export const SITES_STALE_MS = 5 * 60 * 1000;
+// Socket.IO handles live occupancy & alert updates in real time, so cached Overview
+// stays fresh for 2 minutes; immutable historical days stay cached longer.
+export const ANALYTICS_STALE_MS = 2 * 60 * 1000;
+export const HISTORICAL_STALE_MS = 60 * 60 * 1000;
+export const SITES_STALE_MS = 10 * 60 * 1000;
 
 const memoryStore = new Map();
 const inFlightRequests = new Map();
@@ -106,6 +110,33 @@ export function setCachedOverview(siteId, rangeKey, data) {
   return entry;
 }
 
+export function getCachedBaseline(siteId, prevYmd) {
+  if (!siteId || !prevYmd) return null;
+  const key = `${PREFIX}base_${siteId}_${prevYmd}`;
+  if (memoryStore.has(key)) {
+    return memoryStore.get(key);
+  }
+  const stored = safeReadStorage(key);
+  if (stored && typeof stored === 'object') {
+    memoryStore.set(key, stored);
+    return stored;
+  }
+  return null;
+}
+
+export function setCachedBaseline(siteId, prevYmd, data) {
+  if (!siteId || !prevYmd) return null;
+  const key = `${PREFIX}base_${siteId}_${prevYmd}`;
+  const entry = {
+    ...data,
+    updatedAt: Date.now(),
+  };
+  memoryStore.set(key, entry);
+  safeWriteStorage(key, entry);
+  trackLruKey(BASELINE_INDEX_KEY, key, MAX_BASELINE_ITEMS);
+  return entry;
+}
+
 export function makeEntriesKey(siteId, rangeKey, pageSize, pageNumber) {
   return `${PREFIX}ee_${siteId}_${rangeKey}_${pageSize}_${pageNumber}`;
 }
@@ -144,7 +175,7 @@ export function isFresh(entry, staleMs = ANALYTICS_STALE_MS) {
 }
 
 /**
- * Deduplicate identical concurrent network requests (e.g., prefetch + active view).
+ * Deduplicate identical concurrent network requests (e.g., login prefetch + active view).
  */
 export function dedupeRequest(dedupeKey, factory) {
   if (inFlightRequests.has(dedupeKey)) {
@@ -160,7 +191,7 @@ export function dedupeRequest(dedupeKey, factory) {
 }
 
 /**
- * Clear visitor-level session records on explicit logout while preserving public site list.
+ * Clear visitor-level session records on explicit logout while preserving aggregate caches.
  */
 export function clearPrivateSessionCaches() {
   const entriesIdx = safeReadStorage(ENTRIES_INDEX_KEY);

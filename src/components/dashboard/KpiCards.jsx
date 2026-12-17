@@ -4,17 +4,7 @@ import { TrendingDown, TrendingUp } from 'lucide-react';
 import { formatDwellKpi } from '../../utils/dateUtils';
 import { useSite } from '../../context/SiteContext';
 
-function TrendComparison({ delta, baselineLoading, t }) {
-  if (!delta && baselineLoading) {
-    return (
-      <div className="ks-kpi-trend">
-        <Placeholder animation="glow">
-          <Placeholder xs={6} size="xs" />
-        </Placeholder>
-      </div>
-    );
-  }
-
+function TrendComparison({ delta, t }) {
   if (!delta) {
     return (
       <div className="ks-kpi-trend">
@@ -45,10 +35,6 @@ function TrendComparison({ delta, baselineLoading, t }) {
 
 export function KpiCards({
   loading,
-  occupancyLoading,
-  footfallLoading,
-  dwellLoading,
-  baselineLoading = false,
   liveOccupancy,
   occupancyDelta,
   footfall,
@@ -59,9 +45,6 @@ export function KpiCards({
   isLiveStreaming,
 }) {
   const { t } = useSite();
-  const isOccLoading = occupancyLoading ?? loading;
-  const isFootfallLoading = footfallLoading ?? loading;
-  const isDwellLoading = dwellLoading ?? loading;
 
   return (
     <Row className="g-3 mb-3">
@@ -71,7 +54,7 @@ export function KpiCards({
             <div className="ks-kpi-cell">
               <div className="d-flex align-items-center justify-content-between">
                 <div className="ks-kpi-label">{t('liveOccupancy')}</div>
-                {isLiveStreaming && isToday && (
+                {isLiveStreaming && isToday && !loading && (
                   <span
                     className="d-inline-flex align-items-center gap-1"
                     style={{ fontSize: '0.68rem', color: '#16a34a', fontWeight: 600 }}
@@ -90,7 +73,7 @@ export function KpiCards({
                 )}
               </div>
 
-              {isOccLoading ? (
+              {loading ? (
                 <Placeholder animation="glow">
                   <Placeholder xs={5} size="lg" className="mb-2" />
                   <Placeholder xs={7} size="sm" />
@@ -100,11 +83,7 @@ export function KpiCards({
                   <div className="ks-kpi-value">
                     {Number(liveOccupancy || 0).toLocaleString()}
                   </div>
-                  <TrendComparison
-                    delta={occupancyDelta}
-                    baselineLoading={baselineLoading}
-                    t={t}
-                  />
+                  <TrendComparison delta={occupancyDelta} t={t} />
                 </>
               )}
             </div>
@@ -114,7 +93,7 @@ export function KpiCards({
                 {isToday ? t('todaysFootfall') : t('periodFootfall')}
               </div>
 
-              {isFootfallLoading ? (
+              {loading ? (
                 <Placeholder animation="glow">
                   <Placeholder xs={5} size="lg" className="mb-2" />
                   <Placeholder xs={7} size="sm" />
@@ -124,11 +103,7 @@ export function KpiCards({
                   <div className="ks-kpi-value">
                     {Number(footfall || 0).toLocaleString()}
                   </div>
-                  <TrendComparison
-                    delta={footfallDelta}
-                    baselineLoading={baselineLoading}
-                    t={t}
-                  />
+                  <TrendComparison delta={footfallDelta} t={t} />
                 </>
               )}
             </div>
@@ -141,7 +116,7 @@ export function KpiCards({
           <div className="ks-kpi-cell h-100">
             <div className="ks-kpi-label">{t('avgDwellTime')}</div>
 
-            {isDwellLoading ? (
+            {loading ? (
               <Placeholder animation="glow">
                 <Placeholder xs={7} size="lg" className="mb-2" />
                 <Placeholder xs={7} size="sm" />
@@ -149,11 +124,7 @@ export function KpiCards({
             ) : (
               <>
                 <div className="ks-kpi-value">{formatDwellKpi(avgDwellMinutes)}</div>
-                <TrendComparison
-                  delta={dwellDelta}
-                  baselineLoading={baselineLoading}
-                  t={t}
-                />
+                <TrendComparison delta={dwellDelta} t={t} />
               </>
             )}
           </div>

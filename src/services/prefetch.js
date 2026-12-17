@@ -1,12 +1,14 @@
 import { analyticsApi, getStoredToken, sitesApi } from './api';
 import {
   ANALYTICS_STALE_MS,
+  HISTORICAL_STALE_MS,
   SITES_STALE_MS,
   dedupeRequest,
-  getCachedEntries,
+  getCachedBaseline,
   getCachedOverview,
   getCachedSites,
   isFresh,
+  setCachedBaseline,
   setCachedEntries,
   setCachedOverview,
   setCachedSites,
@@ -40,134 +42,113 @@ export async function loadSitesCached({ force = false } = {}) {
   });
 }
 
-/**
- * Fetch primary overview endpoints (footfall, dwell, occupancy, demographics) with deduplication.
- * Calls `onPartial(partialObj)` as each endpoint finishes so UI widgets hydrate progressively.
- */
-export async function fetchOverviewPrimary(
-  { siteId, timeZone = 'UTC', dateRange = { preset: 'today', customYmd: null } },
-  onPartial
-) {
-  const rangeKey = getEffectiveRangeKey(dateRange, timeZone);
-  const bounds = getRangeBounds(dateRange.preset, timeZone, dateRange.customYmd);
-  const isMultiDay = dateRange.preset === '7d';
-
-  const existing = getCachedOverview(siteId, rangeKey) || {};
-  const acc = {
-    footfall: existing.footfall ?? null,
-    prevFootfall: existing.prevFootfall ?? null,
-    avgDwellMinutes: existing.avgDwellMinutes ?? null,
-    prevAvgDwellMinutes: existing.prevAvgDwellMinutes ?? null,
-    occupancyBuckets: existing.occupancyBuckets ?? null,
-    prevOccupancyBuckets: existing.prevOccupancyBuckets ?? null,
-    demographicsBuckets: existing.demographicsBuckets ?? null,
-    isToday: bounds.isToday,
-    isMultiDay,
-  };
-
-  const persistUpdate = (patch) => {
-    Object.assign(acc, patch);
-    setCachedOverview(siteId, rangeKey, acc);
-    if (typeof onPartial === 'function') {
-      onPartial(patch, acc);
-    }
-  };
-
-  const payload = { siteId, fromUtc: bounds.fromUtc, toUtc: bounds.toUtc };
-
-  const tasks = [
-    dedupeRequest(`dwell:${siteId}:${rangeKey}`, () =>
-      analyticsApi.getDwell(payload)
-    ).then((res) => {
-      persistUpdate({ avgDwellMinutes: Number(res?.avgDwellMinutes ?? 0) });
-    }),
-
-    dedupeRequest(`demo:${siteId}:${rangeKey}`, () =>
-      analyticsApi.getDemographics(payload)
-    ).then((res) => {
-      persistUpdate({
-        demographicsBuckets: Array.isArray(res?.buckets) ? res.buckets : [],
-      });
-    }),
-
-    dedupeRequest(`occ:${siteId}:${rangeKey}`, () =>
-      analyticsApi.getOccupancy(payload)
-    ).then((res) => {
-      persistUpdate({
-        occupancyBuckets: Array.isArray(res?.buckets) ? res.buckets : [],
-      });
-    }),
-
-    dedupeRequest(`footfall:${siteId}:${rangeKey}`, () =>
-      analyticsApi.getFootfall(payload)
-    ).then((res) => {
-      persistUpdate({ footfall: Number(res?.footfall ?? 0) });
-    }),
-  ];
-
-  await Promise.all(tasks);
-  return { acc, bounds, rangeKey };
+function getPreviousYmd(ymd) {
+  if (!ymd) return null;
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d - 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
 /**
- * Fetch yesterday comparison baselines separately so they never block primary KPIs/charts.
+ * Fetch the entire Overview payload (KPIs + charts + yesterday baselines) in one coordinated
+ * batch so all Overview data displays together at the exact same moment.
+ * Historical yesterday baselines are cached separately so they aren't re-fetched every time.
  */
-export async function fetchOverviewBaselines(
-  { siteId, timeZone = 'UTC', dateRange = { preset: 'today', customYmd: null } },
-  onPartial
-) {
+export async function fetchOverviewBundle({
+  siteId,
+  timeZone = 'UTC',
+  dateRange = { preset: 'today', customYmd: null },
+}) {
   const rangeKey = getEffectiveRangeKey(dateRange, timeZone);
   const bounds = getRangeBounds(dateRange.preset, timeZone, dateRange.customYmd);
-  if (bounds.prevFromUtc === undefined) {
-    return null;
-  }
+  const isMultiDay = dateRange.preset === '7d';
+  const prevYmd = bounds.ymd ? getPreviousYmd(bounds.ymd) : null;
 
-  const existing = getCachedOverview(siteId, rangeKey) || {};
-  const acc = { ...existing, isToday: bounds.isToday };
+  return dedupeRequest(`overviewBundle:${siteId}:${rangeKey}`, async () => {
+    const payload = { siteId, fromUtc: bounds.fromUtc, toUtc: bounds.toUtc };
 
-  const persistUpdate = (patch) => {
-    Object.assign(acc, patch);
-    setCachedOverview(siteId, rangeKey, acc);
-    if (typeof onPartial === 'function') {
-      onPartial(patch, acc);
+    const cachedBase = prevYmd ? getCachedBaseline(siteId, prevYmd) : null;
+    const needBaseline =
+      bounds.prevFromUtc !== undefined && !isFresh(cachedBase, HISTORICAL_STALE_MS);
+
+    const primaryPromise = Promise.all([
+      analyticsApi.getFootfall(payload),
+      analyticsApi.getDwell(payload),
+      analyticsApi.getOccupancy(payload),
+      analyticsApi.getDemographics(payload),
+    ]);
+
+    const baselinePromise = needBaseline
+      ? Promise.race([
+          Promise.allSettled([
+            analyticsApi.getFootfall({
+              siteId,
+              fromUtc: bounds.prevFromUtc,
+              toUtc: bounds.prevToUtc,
+            }),
+            analyticsApi.getDwell({
+              siteId,
+              fromUtc: bounds.prevFromUtc,
+              toUtc: bounds.prevToUtc,
+            }),
+            analyticsApi.getOccupancy({
+              siteId,
+              fromUtc: bounds.prevFromUtc,
+              toUtc: bounds.prevFullToUtc,
+            }),
+          ]),
+          new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
+        ])
+      : Promise.resolve(null);
+
+    const [[footfallRes, dwellRes, occRes, demoRes], baselineSettled] =
+      await Promise.all([primaryPromise, baselinePromise]);
+
+    let prevFootfall = cachedBase?.prevFootfall ?? null;
+    let prevAvgDwellMinutes = cachedBase?.prevAvgDwellMinutes ?? null;
+    let prevOccupancyBuckets = cachedBase?.prevOccupancyBuckets ?? [];
+
+    if (baselineSettled) {
+      prevFootfall =
+        baselineSettled[0]?.status === 'fulfilled'
+          ? Number(baselineSettled[0].value?.footfall ?? 0)
+          : prevFootfall;
+      prevAvgDwellMinutes =
+        baselineSettled[1]?.status === 'fulfilled'
+          ? Number(baselineSettled[1].value?.avgDwellMinutes ?? 0)
+          : prevAvgDwellMinutes;
+      prevOccupancyBuckets =
+        baselineSettled[2]?.status === 'fulfilled' &&
+        Array.isArray(baselineSettled[2].value?.buckets)
+          ? baselineSettled[2].value.buckets
+          : prevOccupancyBuckets;
+
+      if (prevYmd) {
+        setCachedBaseline(siteId, prevYmd, {
+          prevFootfall,
+          prevAvgDwellMinutes,
+          prevOccupancyBuckets,
+        });
+      }
     }
-  };
 
-  await Promise.allSettled([
-    dedupeRequest(`prevDwell:${siteId}:${rangeKey}`, () =>
-      analyticsApi.getDwell({
-        siteId,
-        fromUtc: bounds.prevFromUtc,
-        toUtc: bounds.prevToUtc,
-      })
-    ).then((res) => {
-      persistUpdate({ prevAvgDwellMinutes: Number(res?.avgDwellMinutes ?? 0) });
-    }),
+    const bundle = {
+      footfall: Number(footfallRes?.footfall ?? 0),
+      prevFootfall,
+      avgDwellMinutes: Number(dwellRes?.avgDwellMinutes ?? 0),
+      prevAvgDwellMinutes,
+      occupancyBuckets: Array.isArray(occRes?.buckets) ? occRes.buckets : [],
+      prevOccupancyBuckets: Array.isArray(prevOccupancyBuckets)
+        ? prevOccupancyBuckets
+        : [],
+      demographicsBuckets: Array.isArray(demoRes?.buckets) ? demoRes.buckets : [],
+      isToday: bounds.isToday,
+      isMultiDay,
+    };
 
-    dedupeRequest(`prevOcc:${siteId}:${rangeKey}`, () =>
-      analyticsApi.getOccupancy({
-        siteId,
-        fromUtc: bounds.prevFromUtc,
-        toUtc: bounds.prevFullToUtc,
-      })
-    ).then((res) => {
-      persistUpdate({
-        prevOccupancyBuckets: Array.isArray(res?.buckets) ? res.buckets : [],
-      });
-    }),
-
-    dedupeRequest(`prevFootfall:${siteId}:${rangeKey}`, () =>
-      analyticsApi.getFootfall({
-        siteId,
-        fromUtc: bounds.prevFromUtc,
-        toUtc: bounds.prevToUtc,
-      })
-    ).then((res) => {
-      persistUpdate({ prevFootfall: Number(res?.footfall ?? 0) });
-    }),
-  ]);
-
-  return acc;
+    return setCachedOverview(siteId, rangeKey, bundle);
+  });
 }
 
 export async function fetchEntryExitCached({
@@ -196,7 +177,8 @@ export async function fetchEntryExitCached({
 }
 
 /**
- * Kick off right after login so data is already loading while React transitions routes.
+ * Kick off right after login so Overview data is already loading while React routes to /overview.
+ * Only warms the active site's Overview so we don't contend with the NDJSON reader on the server.
  */
 export function prefetchInitialSession() {
   if (!getStoredToken()) return;
@@ -213,77 +195,12 @@ export function prefetchInitialSession() {
       const cachedOv = getCachedOverview(site.siteId, rangeKey);
 
       if (!isFresh(cachedOv, ANALYTICS_STALE_MS)) {
-        fetchOverviewPrimary({
+        fetchOverviewBundle({
           siteId: site.siteId,
           timeZone: site.timezone || 'UTC',
           dateRange,
-        }).catch(() => {});
-      }
-
-      const cachedEe = getCachedEntries(site.siteId, rangeKey, 10, 1);
-      if (!isFresh(cachedEe, ANALYTICS_STALE_MS)) {
-        fetchEntryExitCached({
-          siteId: site.siteId,
-          timeZone: site.timezone || 'UTC',
-          dateRange,
-          pageSize: 10,
-          pageNumber: 1,
         }).catch(() => {});
       }
     })
     .catch(() => {});
-}
-
-let warmSitesInFlight = false;
-
-/**
- * Gently warm other sites sequentially during idle time so switching sites is instant.
- */
-export function warmOtherSitesInBackground(sites, activeSiteId, dateRange) {
-  if (warmSitesInFlight || !Array.isArray(sites) || sites.length <= 1) return;
-  if (!getStoredToken()) return;
-
-  const others = sites.filter((s) => s.siteId !== activeSiteId);
-  if (others.length === 0) return;
-
-  warmSitesInFlight = true;
-  (async () => {
-    try {
-      for (const site of others) {
-        if (!getStoredToken()) break;
-        const tz = site.timezone || 'UTC';
-        const rangeKey = getEffectiveRangeKey(dateRange, tz);
-        const cached = getCachedOverview(site.siteId, rangeKey);
-        if (!isFresh(cached, 60 * 1000)) {
-          try {
-            await fetchOverviewPrimary({
-              siteId: site.siteId,
-              timeZone: tz,
-              dateRange,
-            });
-          } catch {
-            // ignore background prefetch errors
-          }
-          await new Promise((r) => setTimeout(r, 250));
-        }
-        const cachedEe = getCachedEntries(site.siteId, rangeKey, 10, 1);
-        if (!isFresh(cachedEe, 60 * 1000)) {
-          try {
-            await fetchEntryExitCached({
-              siteId: site.siteId,
-              timeZone: tz,
-              dateRange,
-              pageSize: 10,
-              pageNumber: 1,
-            });
-          } catch {
-            // ignore background prefetch errors
-          }
-          await new Promise((r) => setTimeout(r, 250));
-        }
-      }
-    } finally {
-      warmSitesInFlight = false;
-    }
-  })();
 }
